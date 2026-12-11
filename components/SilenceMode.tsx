@@ -12,11 +12,15 @@ const TIMER_MS = 10 * 60 * 1000;
  */
 export default function SilenceMode(props: {
   date: string;
+  /** False when continuing an earlier day's page. */
+  isToday: boolean;
   initialText: string;
   onTracker: (t: TrackerDay[]) => void;
   /** Keeps the parent's copy current, so leaving and coming back never shows stale text. */
   onText: (text: string) => void;
-  onExit: () => void;
+  onBack: () => void;
+  backLabel: string | null;
+  onHome: () => void;
   onFindSeeds: () => void;
 }) {
   const { date, onTracker } = props;
@@ -114,9 +118,21 @@ export default function SilenceMode(props: {
           controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"
         }`}
       >
-        <button onClick={props.onExit} className="hover:text-ink">
-          ← Leave Silence Mode
-        </button>
+        <div className="flex items-center gap-3">
+          {props.backLabel && (
+            <button onClick={props.onBack} className="hover:text-ink" title={`Back to ${props.backLabel}`}>
+              ← Back ({props.backLabel})
+            </button>
+          )}
+          <button onClick={props.onHome} className="hover:text-ink" title="Back to Home page">
+            {props.backLabel ? "Home" : "← Home"}
+          </button>
+        </div>
+        {!props.isToday && (
+          <span className="text-ink">
+            {new Date(`${date}T00:00:00`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}&apos;s page
+          </span>
+        )}
         <div className="flex items-center gap-4">
           <span className="font-mono">
             {words} / {WORD_TARGET} words {saved ? "· saved" : ""}
