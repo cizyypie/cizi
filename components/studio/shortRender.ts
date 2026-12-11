@@ -1,5 +1,6 @@
 import { BGS } from "@/lib/palette";
 import { stickerSvg, svgDataUrl } from "@/lib/stickers";
+import { contentFontSpec, highlightFontSpec, resolveCanvasFontFamily } from "@/lib/typography";
 import type { PlacedSticker, ShortVideoDoc } from "@/lib/types";
 
 /** Short video frame size (9:16). The preview and the exported video are both drawn by `drawFrame`. */
@@ -10,6 +11,7 @@ export interface ShortAssets {
   media?: HTMLImageElement | HTMLVideoElement;
   stickers: Map<string, { img: HTMLImageElement; w: number; h: number }>;
   font: string;
+  highlightFont?: string;
 }
 
 export const stickerKey = (s: PlacedSticker) => `${s.ref}|${s.color}`;
@@ -29,10 +31,25 @@ export async function loadStickers(stickers: PlacedSticker[], into: ShortAssets[
   );
 }
 
-/** The page's Geist font family (next/font gives it a generated name), for canvas text. */
-export function pageFont(): string {
-  const v = getComputedStyle(document.documentElement).getPropertyValue("--font-geist-sans").trim();
-  return v || "Arial, Helvetica, sans-serif";
+/** Resolves the selected content & highlight fonts for HTML5 canvas text. */
+export function resolveShortFonts(doc: Pick<ShortVideoDoc, "contentFont" | "highlightFont">): { font: string; highlightFont: string } {
+  const cSpec = contentFontSpec(doc.contentFont);
+  const hSpec = highlightFontSpec(doc.highlightFont, doc.contentFont);
+  return {
+    font: resolveCanvasFontFamily(cSpec),
+    highlightFont: resolveCanvasFontFamily(hSpec),
+  };
+}
+
+function drawRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
 }
 
 const ease = (x: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, x)), 3);
@@ -79,40 +96,96 @@ export function drawFrame(ctx: CanvasRenderingContext2D, doc: ShortVideoDoc, t: 
   const color = m ? "#F4F4F0" : theme.text;
 
   // Text
-  const size = doc.textSize;
-  const lineH = size * 1.18;
+  const baseSize = doc.textSize;
+  const align = doc.textAlign ?? "left";
+  const textX = align === "center" ? V_W / 2 : align === "right" ? V_W - 100 : 100;
   const maxW = V_W - 200;
-  ctx.font = `700 ${size}px ${assets.font}`;
-  ctx.textBaseline = "top";
-  ctx.textAlign = "left";
+  const bodyFamily = assets.font;
+  const hlFamily = assets.highlightFont ?? assets.font;
+  const hlSpec = highlightFontSpec(doc.highlightFont, doc.contentFont);
+  const hlWeight = hlSpec.weight ?? 700;
+  const hlScale = doc.highlightFont === "caveat" ? 1.18 : 1;
 
-  const blocks = doc.lines.map((l) => wrap(ctx, l, maxW));
-  const gap = size * 0.6;
-  const blockH = blocks.reduce((h, b) => h + b.length * lineH, 0) + gap * Math.max(0, blocks.length - 1);
+  const captionStyle = doc.captionStyle ?? "none";
+  const borderColor = doc.captionBorder || (captionStyle === "outline" ? "#0D0D0F" : m ? "#F4F4F0" : theme.accent);
+  const isLightText = color.toUpperCase() === "#F4F4F0";
+
+  const fontFor = (i: number) => {
+    const isHl = i === 0;
+    const sz = isHl ? Math.round(baseSize * hlScale) : baseSize;
+    return {
+      size: sz,
+      lineH: sz * 1.18,
+      font: `${isHl ? hlWeight : 600} ${sz}px ${isHl ? hlFamily : bodyFamily}`,
+    };
+  };
+
+  ctx.textBaseline = "top";
+  ctx.textAlign = align;
+
+  const blocks = doc.lines.map((l, i) => {
+    const f = fontFor(i);
+    ctx.font = f.font;
+    return { lines: wrap(ctx, l, maxW), ...f };
+  });
+  const gap = baseSize * (captionStyle === "none" || captionStyle === "outline" ? 0.6 : 0.85);
+  const blockH = blocks.reduce((h, b) => h + b.lines.length * b.lineH, 0) + gap * Math.max(0, blocks.length - 1);
   // Keep text out of the bottom area where Reels shows the caption and buttons.
   let y = doc.textPos === "top" ? V_H * 0.16 : doc.textPos === "bottom" ? V_H * 0.68 - blockH : V_H * 0.42 - blockH / 2;
 
   const n = blocks.length;
   const span = Math.max(0.6, D - 1.2);
-  blocks.forEach((wrapped, i) => {
+  blocks.forEach((b, i) => {
     const start = doc.style === "quote" ? 0.3 : 0.3 + (i * span) / n;
     const a = ease((t - start) / 0.6);
     if (a <= 0) {
-      y += wrapped.length * lineH + gap;
+      y += b.lines.length * b.lineH + gap;
       return;
     }
     ctx.globalAlpha = a;
     const lift = (1 - a) * 34;
-    if (doc.style === "quote" && i === 0) {
-      ctx.fillStyle = m ? "#A99BD4" : theme.accent;
-      ctx.font = `700 ${size * 1.9}px ${assets.font}`;
-      ctx.fillText("“", 100, y - size * 1.25 + lift);
-      ctx.font = `700 ${size}px ${assets.font}`;
+    ctx.font = b.font;
+
+    if (captionStyle === "pill" || captionStyle === "box" || captionStyle === "frame") {
+      const widest = Math.min(maxW, Math.max(80, ...b.lines.map((line) => ctx.measureText(line).width)));
+      const padX = 34;
+      const padY = 20;
+      const boxW = widest + padX * 2;
+      const boxH = b.lines.length * b.lineH + padY * 2 - b.size * 0.16;
+      const boxX = align === "center" ? V_W / 2 - boxW / 2 : align === "right" ? V_W - 100 - widest - padX : 100 - padX;
+      const boxY = y + lift - padY;
+      const radius = captionStyle === "pill" ? 32 : 20;
+
+      drawRoundedRect(ctx, boxX, boxY, boxW, boxH, radius);
+      if (captionStyle === "pill") {
+        ctx.fillStyle = isLightText ? "rgba(13, 13, 15, 0.56)" : "rgba(244, 244, 240, 0.72)";
+        ctx.fill();
+      } else if (captionStyle === "box") {
+        ctx.fillStyle = isLightText ? "#0D0D0F" : "#F4F4F0";
+        ctx.fill();
+      }
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = borderColor;
+      ctx.stroke();
     }
+
+    if (doc.style === "quote" && i === 0 && captionStyle === "none") {
+      ctx.fillStyle = m ? "#A99BD4" : theme.accent;
+      ctx.font = `700 ${b.size * 1.9}px ${hlFamily}`;
+      ctx.fillText("“", textX, y - b.size * 1.25 + lift);
+      ctx.font = b.font;
+    }
+
     ctx.fillStyle = color;
-    for (const line of wrapped) {
-      ctx.fillText(line, 100, y + lift);
-      y += lineH;
+    for (const line of b.lines) {
+      if (captionStyle === "outline") {
+        ctx.lineJoin = "round";
+        ctx.lineWidth = Math.max(8, Math.round(b.size * 0.14));
+        ctx.strokeStyle = borderColor;
+        ctx.strokeText(line, textX, y + lift);
+      }
+      ctx.fillText(line, textX, y + lift);
+      y += b.lineH;
     }
     y += gap;
   });

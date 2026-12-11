@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { BGS } from "@/lib/palette";
+import { BGS, INKS } from "@/lib/palette";
 import { LIBRARY, relatedFor, stickerSvg, svgDataUrl } from "@/lib/stickers";
-import type { Bg, PlacedSticker, SeriesId } from "@/lib/types";
+import { CAPTION_STYLES, CONTENT_FONTS, fontCssFamily, HIGHLIGHT_FONTS } from "@/lib/typography";
+import type { Bg, CaptionStyleId, ContentFontId, HighlightFontId, PlacedSticker, SeriesId } from "@/lib/types";
 
 /** Renders `children` (laid out at naturalWidth × naturalHeight px) scaled to fit `width`. */
 export function Scaled(props: { naturalWidth: number; naturalHeight: number; width: number; children: ReactNode; className?: string }) {
@@ -234,5 +235,109 @@ export function Icon({ children, size = 24 }: { children: ReactNode; size?: numb
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">
       {children}
     </svg>
+  );
+}
+
+/** Compact curated font pickers (content + highlight) and popular caption/border controls. */
+export function TypographyControls(props: {
+  contentFont?: ContentFontId;
+  highlightFont?: HighlightFontId;
+  captionStyle?: CaptionStyleId;
+  captionBorder?: string;
+  onContentFont: (font: ContentFontId) => void;
+  onHighlightFont: (font: HighlightFontId) => void;
+  onCaptionStyle: (style: CaptionStyleId) => void;
+  onCaptionBorder: (color?: string) => void;
+  extraAction?: ReactNode;
+}) {
+  const cf = props.contentFont ?? "geist";
+  const hf = props.highlightFont ?? "same";
+  const cs = props.captionStyle ?? "none";
+
+  return (
+    <div className="space-y-3">
+      <div>
+        <span className="mb-1.5 block text-xs text-faint">Content font</span>
+        <div className="flex flex-wrap gap-1.5">
+          {CONTENT_FONTS.map((f) => (
+            <button
+              key={f.id}
+              onClick={() => props.onContentFont(f.id)}
+              title={`${f.label} (${f.hint})`}
+              style={{ fontFamily: fontCssFamily(f) }}
+              className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
+                cf === f.id ? "border-purple bg-purple/15 text-ink" : "border-line text-mute hover:text-ink"
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div>
+        <span className="mb-1.5 block text-xs text-faint">Highlight font</span>
+        <div className="flex flex-wrap gap-1.5">
+          {HIGHLIGHT_FONTS.map((f) => (
+            <button
+              key={f.id}
+              onClick={() => props.onHighlightFont(f.id)}
+              title={`${f.label} (${f.hint})`}
+              style={f.id === "same" ? undefined : { fontFamily: fontCssFamily(f) }}
+              className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
+                hf === f.id ? "border-purple bg-purple/15 text-ink" : "border-line text-mute hover:text-ink"
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div>
+        <span className="mb-1.5 block text-xs text-faint">Caption style</span>
+        <div className="flex flex-wrap gap-1.5">
+          {CAPTION_STYLES.map((s) => (
+            <button
+              key={s.id}
+              onClick={() => props.onCaptionStyle(s.id)}
+              className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
+                cs === s.id ? "border-purple bg-purple/15 text-ink" : "border-line text-mute hover:text-ink"
+              }`}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {cs !== "none" && (
+        <div>
+          <span className="mb-1.5 block text-xs text-faint">{cs === "outline" ? "Outline color" : "Border color"}</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              onClick={() => props.onCaptionBorder(undefined)}
+              title="Auto (theme accent)"
+              className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
+                !props.captionBorder ? "border-purple bg-purple/15 text-ink" : "border-line text-mute hover:text-ink"
+              }`}
+            >
+              Auto
+            </button>
+            {INKS.map((c) => (
+              <button
+                key={c}
+                onClick={() => props.onCaptionBorder(c)}
+                title={c}
+                className={`h-5 w-5 rounded-full border ${props.captionBorder === c ? "ring-2 ring-purple" : "border-line"}`}
+                style={{ background: c }}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {props.extraAction}
+    </div>
   );
 }
