@@ -3,6 +3,7 @@ import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promi
 import path from "node:path";
 import { checkText } from "./guard";
 import { DEFAULT_SETTINGS } from "./series";
+import { isSupabaseEnabled, sbReadKv, sbSelect, sbUpsert, sbWriteKv } from "./supabase";
 import type { Card, JournalMeta, Seed, SeriesId, Settings, StyleCard } from "./types";
 
 const DATA_DIR = path.join(process.cwd(), "data");
@@ -36,6 +37,10 @@ function assertDate(date: string): void {
 
 export async function readJournal(date: string): Promise<string> {
   assertDate(date);
+  if (isSupabaseEnabled()) {
+    const rows = await sbSelect<{ text: string }>("journals", `date=eq.${date}&select=text&limit=1`);
+    return rows[0]?.text ?? "";
+  }
   try {
     return await readFile(path.join(JOURNAL_DIR, `${date}.md`), "utf8");
   } catch (err) {
@@ -46,11 +51,19 @@ export async function readJournal(date: string): Promise<string> {
 
 export async function writeJournal(date: string, text: string): Promise<void> {
   assertDate(date);
+  if (isSupabaseEnabled()) {
+    await sbUpsert("journals", { date, text, updated_at: new Date().toISOString() }, "date");
+    return;
+  }
   await writeAtomic(path.join(JOURNAL_DIR, `${date}.md`), text);
 }
 
 /** Every saved entry's date, newest first. */
 export async function listJournalDates(): Promise<string[]> {
+  if (isSupabaseEnabled()) {
+    const rows = await sbSelect<{ date: string }>("journals", "select=date&order=date.desc");
+    return rows.map((r) => r.date).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+  }
   try {
     const names = await readdir(JOURNAL_DIR);
     return names
@@ -64,10 +77,13 @@ export async function listJournalDates(): Promise<string[]> {
   }
 }
 
-/** Seeds found for one day, kept so reopening the app shows the same ones (null = never searched). */
 /** When a page was last saved (ISO), or null if it doesn't exist. */
 export async function journalUpdatedAt(date: string): Promise<string | null> {
   assertDate(date);
+  if (isSupabaseEnabled()) {
+    const rows = await sbSelect<{ updated_at: string }>("journals", `date=eq.${date}&select=updated_at&limit=1`);
+    return rows[0]?.updated_at ?? null;
+  }
   try {
     return (await stat(path.join(JOURNAL_DIR, `${date}.md`))).mtime.toISOString();
   } catch (err) {
@@ -78,16 +94,25 @@ export async function journalUpdatedAt(date: string): Promise<string | null> {
 
 export async function readSeeds(date: string): Promise<Seed[] | null> {
   assertDate(date);
+  if (isSupabaseEnabled()) return sbReadKv<Seed[] | null>(`seeds:${date}`, null);
   return readJson<Seed[] | null>(path.join("seeds", `${date}.json`), null);
 }
 
 export async function writeSeeds(date: string, seeds: Seed[]): Promise<void> {
   assertDate(date);
+  if (isSupabaseEnabled()) {
+    await sbWriteKv(`seeds:${date}`, seeds);
+    return;
+  }
   await writeAtomic(path.join(SEEDS_DIR, `${date}.json`), JSON.stringify(seeds, null, 2));
 }
 
-export const readJournalMeta = () => readJson<JournalMeta>("journal-meta.json", { done: {} });
-export const writeJournalMeta = (meta: JournalMeta) => writeJson("journal-meta.json", meta);
+export const readJournalMeta = () =>
+  isSupabaseEnabled()
+    ? sbReadKv<JournalMeta>("journal-meta", { done: {} })
+    : readJson<JournalMeta>("journal-meta.json", { done: {} });
+export const writeJournalMeta = (meta: JournalMeta) =>
+  isSupabaseEnabled() ? sbWriteKv("journal-meta", meta) : writeJson("journal-meta.json", meta);
 
 /**
  * Saved style cards are merged over the defaults. Any field that names an inspiration creator or
@@ -108,7 +133,9 @@ function cleanStyleCards(saved: Partial<Settings["styleCards"]> = {}): Settings[
 }
 
 export async function readSettings(): Promise<Settings> {
-  const saved = await readJson<Partial<Settings>>("settings.json", {});
+  const saved = isSupabaseEnabled()
+    ? await sbReadKv<Partial<Settings>>("settings", {})
+    : await readJson<Partial<Settings>>("settings.json", {});
   return {
     ...DEFAULT_SETTINGS,
     ...saved,
@@ -116,7 +143,10 @@ export async function readSettings(): Promise<Settings> {
     seriesStart: { ...saved.seriesStart },
   };
 }
-export const writeSettings = (s: Settings) => writeJson("settings.json", s);
+export const writeSettings = (s: Settings) =>
+  isSupabaseEnabled() ? sbWriteKv("settings", s) : writeJson("settings.json", s);
 
-export const readCards = () => readJson<Card[]>("board.json", []);
-export const writeCards = (cards: Card[]) => writeJson("board.json", cards);
+export const readCards = () =>
+  isSupabaseEnabled() ? sbReadKv<Card[]>("board", []) : readJson<Card[]>("board.json", []);
+export const writeCards = (cards: Card[]) =>
+  isSupabaseEnabled() ? sbWriteKv("board", cards) : writeJson("board.json", cards);

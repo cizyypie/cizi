@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { isSupabaseEnabled, sbReadKv, sbWriteKv } from "./supabase";
 
 const AUTH_FILE = path.join(process.cwd(), "data", "canva-auth.json");
 const CANVA_AUTHORIZE_URL = "https://www.canva.com/api/oauth/authorize";
@@ -100,6 +101,9 @@ export function extractImportedDesign(payload: unknown): { designId: string; edi
 }
 
 async function readAuth(): Promise<StoredCanvaAuth> {
+  if (isSupabaseEnabled()) {
+    return sbReadKv<StoredCanvaAuth>("canva-auth", {});
+  }
   try {
     return JSON.parse(await readFile(AUTH_FILE, "utf8")) as StoredCanvaAuth;
   } catch (err) {
@@ -109,6 +113,10 @@ async function readAuth(): Promise<StoredCanvaAuth> {
 }
 
 async function writeAuth(auth: StoredCanvaAuth): Promise<void> {
+  if (isSupabaseEnabled()) {
+    await sbWriteKv("canva-auth", auth);
+    return;
+  }
   await mkdir(path.dirname(AUTH_FILE), { recursive: true });
   const tmp = `${AUTH_FILE}.tmp`;
   await writeFile(tmp, JSON.stringify(auth, null, 2), "utf8");
