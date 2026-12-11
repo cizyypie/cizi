@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { INKS } from "@/lib/palette";
-import type { PlacedSticker, SeriesId, ShortVideoDoc } from "@/lib/types";
+import type { CanvaLink, PlacedSticker, SeriesId, ShortVideoDoc } from "@/lib/types";
 import { Button, ErrorNote, Segmented } from "../ui";
 import { IgReelPreview } from "./IgPreview";
-import { BgSwatches, downloadBlob, Field, slug, StickerLibrary, uploadFile } from "./shared";
-import { drawFrame, hitSticker, loadStickers, pageFont, pickRecorderType, V_H, V_W, type ShortAssets } from "./shortRender";
+import { BgSwatches, downloadBlob, Field, slug, StickerLibrary, TypographyControls, uploadFile } from "./shared";
+import { drawFrame, hitSticker, loadStickers, pickRecorderType, resolveShortFonts, V_H, V_W, type ShortAssets } from "./shortRender";
 
 function loadMedia(media: ShortVideoDoc["media"]): Promise<HTMLImageElement | HTMLVideoElement | undefined> {
   if (!media) return Promise.resolve(undefined);
@@ -33,6 +33,12 @@ export default function ShortStudio(props: {
   series?: SeriesId;
   onChange: (doc: ShortVideoDoc) => void;
   onClose: () => void;
+  onHome: () => void;
+  backLabel?: string;
+  canvaLink?: CanvaLink;
+  canvaConnected?: boolean;
+  onContinueCanva: (forceNew?: boolean) => Promise<void>;
+  onOpenSettings: () => void;
 }) {
   const [doc, setDoc] = useState(props.doc);
   const [playing, setPlaying] = useState(true);
@@ -65,8 +71,10 @@ export default function ShortStudio(props: {
 
   // Load font, media and sticker images whenever they change.
   useEffect(() => {
-    assets.current.font = pageFont();
-  }, []);
+    const resolved = resolveShortFonts({ contentFont: doc.contentFont, highlightFont: doc.highlightFont });
+    assets.current.font = resolved.font;
+    assets.current.highlightFont = resolved.highlightFont;
+  }, [doc.contentFont, doc.highlightFont]);
   useEffect(() => {
     let alive = true;
     loadMedia(doc.media).then((m) => {
@@ -246,6 +254,18 @@ export default function ShortStudio(props: {
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-canvas">
       <header className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-3">
+        <div className="flex items-center gap-1.5">
+          <Button
+            onClick={props.onClose}
+            title={props.backLabel ? `Back to ${props.backLabel}` : "Back to last page"}
+            className="px-2.5 py-1 text-xs"
+          >
+            ← Back
+          </Button>
+          <Button onClick={props.onHome} title="Back to Home page" className="px-2.5 py-1 text-xs">
+            Home
+          </Button>
+        </div>
         <div className="mr-2">
           <h2 className="text-sm font-semibold">Short Video Studio</h2>
           <p className="max-w-xs truncate text-xs text-faint">{props.title}</p>
@@ -261,6 +281,65 @@ export default function ShortStudio(props: {
           <Button onClick={exportVideo} disabled={!!busy}>
             Download video
           </Button>
+          {props.canvaLink ? (
+            <>
+              <Button
+                disabled={!!busy}
+                onClick={async () => {
+                  setError(null);
+                  setBusy("Opening Canva…");
+                  try {
+                    await props.onContinueCanva(false);
+                  } catch (e) {
+                    setError((e as Error).message);
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+              >
+                Open in Canva ↗
+              </Button>
+              <Button
+                disabled={!!busy}
+                title="Export latest frames as a new editable Canva design"
+                onClick={async () => {
+                  setError(null);
+                  setBusy("Sending frames to Canva…");
+                  try {
+                    await props.onContinueCanva(true);
+                  } catch (e) {
+                    setError((e as Error).message);
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+              >
+                Sync new copy
+              </Button>
+            </>
+          ) : (
+            <Button
+              disabled={!!busy}
+              title={props.canvaConnected ? "Export frames to Canva as an editable design" : "Connect Canva in Settings first"}
+              onClick={async () => {
+                if (!props.canvaConnected) {
+                  props.onOpenSettings();
+                  return;
+                }
+                setError(null);
+                setBusy("Sending frames to Canva…");
+                try {
+                  await props.onContinueCanva(false);
+                } catch (e) {
+                  setError((e as Error).message);
+                } finally {
+                  setBusy(null);
+                }
+              }}
+            >
+              Continue in Canva ↗
+            </Button>
+          )}
           <Button variant="primary" onClick={props.onClose}>
             Done
           </Button>
@@ -364,15 +443,37 @@ export default function ShortStudio(props: {
             <Field label={`Text size · ${doc.textSize}`}>
               <input type="range" min={40} max={130} value={doc.textSize} onChange={(e) => commit({ ...doc, textSize: +e.target.value })} className="w-full" />
             </Field>
-            <Segmented
-              label="Text position"
-              value={doc.textPos}
-              onChange={(textPos) => commit({ ...doc, textPos })}
-              options={[
-                { value: "top", label: "Top" },
-                { value: "center", label: "Center" },
-                { value: "bottom", label: "Lower" },
-              ]}
+            <div className="flex flex-wrap gap-2">
+              <Segmented
+                label="Text position"
+                value={doc.textPos}
+                onChange={(textPos) => commit({ ...doc, textPos })}
+                options={[
+                  { value: "top", label: "Top" },
+                  { value: "center", label: "Center" },
+                  { value: "bottom", label: "Lower" },
+                ]}
+              />
+              <Segmented
+                label="Text align"
+                value={doc.textAlign ?? "left"}
+                onChange={(textAlign) => commit({ ...doc, textAlign })}
+                options={[
+                  { value: "left", label: "Left" },
+                  { value: "center", label: "Center" },
+                  { value: "right", label: "Right" },
+                ]}
+              />
+            </div>
+            <TypographyControls
+              contentFont={doc.contentFont}
+              highlightFont={doc.highlightFont}
+              captionStyle={doc.captionStyle}
+              captionBorder={doc.captionBorder}
+              onContentFont={(contentFont) => commit({ ...doc, contentFont })}
+              onHighlightFont={(highlightFont) => commit({ ...doc, highlightFont })}
+              onCaptionStyle={(captionStyle) => commit({ ...doc, captionStyle })}
+              onCaptionBorder={(captionBorder) => commit({ ...doc, captionBorder })}
             />
             <Field label="Background">
               <BgSwatches value={doc.bg} onChange={(bg) => commit({ ...doc, bg })} />

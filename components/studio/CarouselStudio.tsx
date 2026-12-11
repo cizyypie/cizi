@@ -5,10 +5,11 @@ import JSZip from "jszip";
 import { useEffect, useRef, useState } from "react";
 import { blankSlide } from "@/lib/docs";
 import { INKS } from "@/lib/palette";
-import type { CarouselDoc, PlacedSticker, SeriesId, Slide } from "@/lib/types";
+import { normalizeSlide } from "@/lib/progress";
+import type { CanvaLink, CarouselDoc, PlacedSticker, SeriesId, Slide } from "@/lib/types";
 import { Button, ErrorNote, Segmented } from "../ui";
 import { IgCarouselPreview } from "./IgPreview";
-import { BgSwatches, downloadBlob, Field, Scaled, slug, StickerLibrary, uploadFile, useStickerDrag, useWidth } from "./shared";
+import { BgSwatches, downloadBlob, Field, Scaled, slug, StickerLibrary, TypographyControls, uploadFile, useStickerDrag, useWidth } from "./shared";
 import { SLIDE_H, SLIDE_W, SlideView } from "./SlideView";
 
 const KIND_LABEL: Record<Slide["kind"], string> = { cover: "Cover", step: "Step", takeaway: "Takeaway", question: "Question" };
@@ -26,8 +27,15 @@ export default function CarouselStudio(props: {
   series?: SeriesId;
   onChange: (doc: CarouselDoc) => void;
   onClose: () => void;
+  onHome: () => void;
+  backLabel?: string;
+  canvaLink?: CanvaLink;
+  canvaConnected?: boolean;
+  onContinueCanva: (forceNew?: boolean) => Promise<void>;
+  onOpenSettings: () => void;
 }) {
-  const [doc, setDoc] = useState(props.doc);
+  // Older slides kept a full-bleed photo in `image`; it's the background photo now.
+  const [doc, setDoc] = useState(() => ({ ...props.doc, slides: props.doc.slides.map(normalizeSlide) }));
   const [sel, setSel] = useState(0);
   const [selSticker, setSelSticker] = useState<string | null>(null);
   const [mode, setMode] = useState<"edit" | "preview">("edit");
@@ -38,6 +46,8 @@ export default function CarouselStudio(props: {
   const [stageRef, stageW] = useWidth<HTMLDivElement>();
   const [stageH, setStageH] = useState(600);
   const fileRef = useRef<HTMLInputElement>(null);
+  /** Which image the file picker is for: the slide's background or the framed photo. */
+  const uploadFor = useRef<"bg" | "frame">("bg");
 
   const slide = doc.slides[Math.min(sel, doc.slides.length - 1)];
   const sticker = slide?.stickers.find((s) => s.id === selSticker) ?? null;
@@ -53,7 +63,9 @@ export default function CarouselStudio(props: {
     props.onChange(next);
   }
   function patchSlide(p: Partial<Slide>) {
-    commit({ ...doc, slides: doc.slides.map((s, i) => (i === sel ? { ...s, ...p } : s)) });
+    // From the ref, so a patch that lands after an upload doesn't undo edits made meanwhile.
+    const d = docRef.current;
+    commit({ ...d, slides: d.slides.map((s, i) => (i === sel ? { ...s, ...p } : s)) });
   }
   function patchSticker(id: string, p: Partial<PlacedSticker>) {
     patchSlide({ stickers: slide.stickers.map((s) => (s.id === id ? { ...s, ...p } : s)) });
@@ -126,7 +138,7 @@ export default function CarouselStudio(props: {
     try {
       const up = await uploadFile(file);
       if (up.type !== "image") throw new Error("Carousel slides take images. Use Short video for clips.");
-      patchSlide({ image: up.url });
+      patchSlide(uploadFor.current === "bg" ? { bgImage: up.url, bgDim: slide.bgDim ?? 55 } : { image: up.url });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -182,6 +194,18 @@ export default function CarouselStudio(props: {
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-canvas">
       <header className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-3">
+        <div className="flex items-center gap-1.5">
+          <Button
+            onClick={props.onClose}
+            title={props.backLabel ? `Back to ${props.backLabel}` : "Back to last page"}
+            className="px-2.5 py-1 text-xs"
+          >
+            ← Back
+          </Button>
+          <Button onClick={props.onHome} title="Back to Home page" className="px-2.5 py-1 text-xs">
+            Home
+          </Button>
+        </div>
         <div className="mr-2">
           <h2 className="text-sm font-semibold">Carousel Studio</h2>
           <p className="max-w-xs truncate text-xs text-faint">{props.title}</p>
@@ -209,6 +233,65 @@ export default function CarouselStudio(props: {
                 Download all (.zip)
               </Button>
             </>
+          )}
+          {props.canvaLink ? (
+            <>
+              <Button
+                disabled={!!busy}
+                onClick={async () => {
+                  setError(null);
+                  setBusy("Opening Canva…");
+                  try {
+                    await props.onContinueCanva(false);
+                  } catch (e) {
+                    setError((e as Error).message);
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+              >
+                Open in Canva ↗
+              </Button>
+              <Button
+                disabled={!!busy}
+                title="Export latest slides as a new editable Canva design"
+                onClick={async () => {
+                  setError(null);
+                  setBusy("Sending slides to Canva…");
+                  try {
+                    await props.onContinueCanva(true);
+                  } catch (e) {
+                    setError((e as Error).message);
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+              >
+                Sync new copy
+              </Button>
+            </>
+          ) : (
+            <Button
+              disabled={!!busy}
+              title={props.canvaConnected ? "Export slides to Canva as an editable design" : "Connect Canva in Settings first"}
+              onClick={async () => {
+                if (!props.canvaConnected) {
+                  props.onOpenSettings();
+                  return;
+                }
+                setError(null);
+                setBusy("Sending slides to Canva…");
+                try {
+                  await props.onContinueCanva(false);
+                } catch (e) {
+                  setError((e as Error).message);
+                } finally {
+                  setBusy(null);
+                }
+              }}
+            >
+              Continue in Canva ↗
+            </Button>
           )}
           <Button variant="primary" onClick={props.onClose}>
             Done
@@ -419,44 +502,112 @@ export default function CarouselStudio(props: {
                       options={[
                         { value: "left", label: "Left" },
                         { value: "center", label: "Center" },
+                        { value: "right", label: "Right" },
                       ]}
                     />
                   </div>
                   <Field label={`Title size · ${slide.titleSize}`}>
                     <input type="range" min={40} max={150} value={slide.titleSize} onChange={(e) => patchSlide({ titleSize: +e.target.value })} className="w-full" />
                   </Field>
-                  <Field label="Background">
+                  <TypographyControls
+                    contentFont={slide.contentFont}
+                    highlightFont={slide.highlightFont}
+                    captionStyle={slide.captionStyle}
+                    captionBorder={slide.captionBorder}
+                    onContentFont={(contentFont) => patchSlide({ contentFont })}
+                    onHighlightFont={(highlightFont) => patchSlide({ highlightFont })}
+                    onCaptionStyle={(captionStyle) => patchSlide({ captionStyle })}
+                    onCaptionBorder={(captionBorder) => patchSlide({ captionBorder })}
+                    extraAction={
+                      doc.slides.length > 1 ? (
+                        <button
+                          onClick={() =>
+                            commit({
+                              ...doc,
+                              slides: doc.slides.map((s) => ({
+                                ...s,
+                                align: slide.align,
+                                contentFont: slide.contentFont,
+                                highlightFont: slide.highlightFont,
+                                captionStyle: slide.captionStyle,
+                                captionBorder: slide.captionBorder,
+                              })),
+                            })
+                          }
+                          className="text-xs text-faint hover:text-ink"
+                        >
+                          Apply text &amp; caption style to all slides
+                        </button>
+                      ) : undefined
+                    }
+                  />
+                  <Field label="Background colour">
                     <BgSwatches value={slide.bg} onChange={(bg) => patchSlide({ bg })} />
                   </Field>
-                  <Field label="Your image">
-                    <input
-                      ref={fileRef}
-                      type="file"
-                      accept="image/*"
-                      hidden
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) void onUpload(f);
-                        e.target.value = "";
-                      }}
-                    />
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void onUpload(f);
+                      e.target.value = "";
+                    }}
+                  />
+                  <Field label="Background photo">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Button onClick={() => fileRef.current?.click()}>{slide.image ? "Replace image" : "Upload image"}</Button>
-                      {slide.image && (
+                      <Button
+                        onClick={() => {
+                          uploadFor.current = "bg";
+                          fileRef.current?.click();
+                        }}
+                      >
+                        {slide.bgImage ? "Replace" : "Upload background"}
+                      </Button>
+                      {slide.bgImage && (
                         <>
-                          <Segmented
-                            label="Image mode"
-                            value={slide.imageMode}
-                            onChange={(imageMode) => patchSlide({ imageMode })}
-                            options={[
-                              { value: "full", label: "Full bleed" },
-                              { value: "frame", label: "Photo frame" },
-                            ]}
-                          />
-                          <button onClick={() => patchSlide({ image: undefined })} className="text-xs text-faint hover:text-terracotta">
+                          <Button
+                            onClick={() =>
+                              commit({ ...doc, slides: doc.slides.map((s) => ({ ...s, bgImage: slide.bgImage, bgDim: slide.bgDim })) })
+                            }
+                          >
+                            Use on all slides
+                          </Button>
+                          <button onClick={() => patchSlide({ bgImage: undefined })} className="text-xs text-faint hover:text-terracotta">
                             remove
                           </button>
                         </>
+                      )}
+                    </div>
+                    {slide.bgImage && (
+                      <label className="mt-3 block text-xs text-faint">
+                        Darken · {slide.bgDim ?? 55}%
+                        <input
+                          type="range"
+                          min={0}
+                          max={90}
+                          value={slide.bgDim ?? 55}
+                          onChange={(e) => patchSlide({ bgDim: +e.target.value })}
+                          className="mt-1 w-full"
+                        />
+                      </label>
+                    )}
+                  </Field>
+                  <Field label="Photo in the slide">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        onClick={() => {
+                          uploadFor.current = "frame";
+                          fileRef.current?.click();
+                        }}
+                      >
+                        {slide.image ? "Replace" : "Add photo"}
+                      </Button>
+                      {slide.image && (
+                        <button onClick={() => patchSlide({ image: undefined })} className="text-xs text-faint hover:text-terracotta">
+                          remove
+                        </button>
                       )}
                     </div>
                   </Field>
