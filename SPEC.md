@@ -195,7 +195,7 @@ Step 3 is now **Make it**, with four formats. Each one saves on the board card a
 | Short video | low | **Short Video Studio**: a 4–12 s silent text or quote video |
 
 **Carousel Studio**
-- Edit: slide list (reorder, add, delete), the 1080×1350 slide, and a panel for text, layout, alignment, title size, background (palette), your own image (full bleed or photo frame) and stickers.
+- Edit: slide list (reorder, add, delete), the 1080×1350 slide, and a panel for text, layout, alignment, title size, background colour, a **background photo** (darken slider 0–90 %, "Use on all slides"), a framed **photo in the slide**, and stickers.
 - **Instagram preview**: a lookalike phone feed post (your handle, swipeable slides, dots, action icons, caption). It is drawn in the app with no Instagram logo, and it has **no download**.
 - Download: plain slides only, no Instagram frame. One slide as PNG, or all slides + `caption.txt` as a zip.
 
@@ -208,6 +208,21 @@ Step 3 is now **Make it**, with four formats. Each one saves on the board card a
 **Uploads** are stored in `data/uploads/` and never sent to the AI.
 
 Your **handle** (Settings) appears only on slides and in the previews.
+
+## 8a. Picking work back up (v1.2)
+
+Closing the app never loses progress, and the AI never re-writes something on its own.
+
+- **Seeds are saved per day** (`data/seeds/YYYY-MM-DD.json`). Reopening shows the same seeds; new ones only come from **Regenerate**.
+- **Picking a seed keeps a draft card** holding its meaning, chosen hook and everything made from it. Drafts stay off the Board until starred or scripted. Unstarring a seed turns it back into a draft, so nothing is lost.
+- Reopening a seed or format shows what's saved. The AI only runs when a format hasn't been written yet. B-roll and Reel scripts are also re-written when you pick a different hook. A carousel or short video is never replaced without asking, because you may have edited it. It shows "written for an earlier hook" instead.
+- Create remembers where you were (section, day, card, format).
+
+**Create menu**
+- **Make**: seeds → meaning → make it, for today or any earlier page.
+- **Journal**: every page with word count and whether it counted. Continue writing an unfinished page in Silence Mode; finishing it marks *that* day on the tracker. Find (or reopen) its seeds.
+- **In progress**: drafts and unposted cards with their stage. Resume, open a studio, or discard a draft.
+- **Studios**: every carousel (cover thumbnail) and short video, to reopen in its studio.
 
 ## 8b. Still out of scope
 

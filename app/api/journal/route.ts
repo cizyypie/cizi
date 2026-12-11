@@ -3,13 +3,14 @@ import { handle } from "@/lib/http";
 import { WORD_TARGET, countWords, jakartaDate, sevenDayTracker } from "@/lib/logic";
 import { readJournal, readJournalMeta, writeJournal, writeJournalMeta } from "@/lib/store";
 
-/** GET /api/journal → today's entry (Jakarta date) and the 7-day tracker. */
-export async function GET() {
+/** GET /api/journal[?date=YYYY-MM-DD] → that day's entry (default today, Jakarta date) and the 7-day tracker. */
+export async function GET(request: Request) {
   await connection();
   return handle(async () => {
     const today = jakartaDate();
-    const [text, meta] = await Promise.all([readJournal(today), readJournalMeta()]);
-    return { today, text, tracker: sevenDayTracker(meta, today) };
+    const date = new URL(request.url).searchParams.get("date") || today;
+    const [text, meta] = await Promise.all([readJournal(date), readJournalMeta()]);
+    return { today, date, text, tracker: sevenDayTracker(meta, today) };
   });
 }
 

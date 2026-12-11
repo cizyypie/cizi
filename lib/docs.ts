@@ -21,7 +21,6 @@ export function blankSlide(kind: Slide["kind"] = "step"): Slide {
     align: "left",
     titleSize: kind === "cover" ? 96 : 64,
     bg: SLIDE_BG[kind],
-    imageMode: "full",
     stickers: [],
   };
 }
@@ -55,5 +54,31 @@ export function toShortDoc(ai: ShortAi): ShortVideoDoc {
     caption: ai.caption.trim(),
     closingQuestion: ai.closingQuestion.trim(),
     related: [...new Set(ai.related.filter(isKnownRef))],
+  };
+}
+
+/** A carousel you write yourself: cover, two steps and a takeaway, no AI. */
+export function blankCarousel(): CarouselDoc {
+  return {
+    slides: [blankSlide("cover"), blankSlide("step"), blankSlide("step"), blankSlide("takeaway")],
+    caption: "",
+    closingQuestion: "",
+    related: [],
+  };
+}
+
+/** A short video you write yourself: one quote, no AI. */
+export function blankShort(): ShortVideoDoc {
+  return {
+    lines: [""],
+    style: "quote",
+    durationSec: 6,
+    bg: "ink",
+    textPos: "center",
+    textSize: 76,
+    stickers: [],
+    caption: "",
+    closingQuestion: "",
+    related: [],
   };
 }

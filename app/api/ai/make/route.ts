@@ -56,8 +56,11 @@ export async function POST(request: Request) {
       throw new Error(`Unknown format: ${format}`);
     }
 
+    // Writing takes a while; re-read so edits saved meanwhile (other cards, drafts) aren't lost.
+    const fresh = await readCards();
+    const base = fresh.find((c) => c.id === body.cardId) ?? existing;
     const card: Card = {
-      ...(existing ?? { id: crypto.randomUUID(), createdAt: new Date().toISOString(), format: "Short-Form" as const }),
+      ...(base ?? { id: crypto.randomUUID(), createdAt: new Date().toISOString(), format: "Short-Form" as const }),
       ...patch,
       seed,
       series,
@@ -66,9 +69,13 @@ export async function POST(request: Request) {
       label,
       episode,
       format: FORMAT_TAG[format],
-      column: existing && existing.column !== "seeds" ? existing.column : "scripted",
+      column: base && base.column !== "seeds" ? base.column : "scripted",
+      draft: false,
+      updatedAt: new Date().toISOString(),
+      lastFormat: format,
+      madeFor: { ...base?.madeFor, [format]: hook.text },
     };
-    const next = existing ? cards.map((c) => (c.id === card.id ? card : c)) : [...cards, card];
+    const next = fresh.some((c) => c.id === card.id) ? fresh.map((c) => (c.id === card.id ? card : c)) : [...fresh, card];
     await writeCards(next);
     return { card, cards: next };
   });

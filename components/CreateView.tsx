@@ -1,9 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useState, type Ref } from "react";
 import { api } from "@/lib/api";
+import { EDITED_FORMATS, createDraftCard, hasFormat, sameSeed, shouldAutoMake, withHook } from "@/lib/progress";
 import { SERIES } from "@/lib/series";
-import type { Card, Hook, MakeFormat, Meaning, Seed, SeriesId } from "@/lib/types";
+import type { Card, Hook, MakeFormat, Seed, SeriesId } from "@/lib/types";
+import { prettyDate } from "./home/shared";
 import MakePanel from "./MakePanel";
 import { Button, ErrorNote, Panel, Spinner } from "./ui";
 
@@ -20,169 +22,270 @@ const HOOK_LABEL: Record<Hook["type"], string> = {
   "honest-confession": "Honest confession",
 };
 
-function sameSeed(a: Seed, b: Seed) {
-  return a.title === b.title && a.quote === b.quote;
+/** Where you were in Create, so closing and reopening the app lands you back there. */
+const PLACE_KEY = "life-first.create.v1";
+interface Place {
+  seedDate: string;
+  cardId?: string;
+  format: MakeFormat;
+}
+
+function readPlace(today: string): Place {
+  const fallback: Place = { seedDate: today, format: "broll" };
+  if (typeof window === "undefined") return fallback;
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(PLACE_KEY) ?? "null") as Partial<Place> | null;
+    return { seedDate: saved?.seedDate ?? today, cardId: saved?.cardId, format: saved?.format ?? "broll" };
+  } catch {
+    return fallback;
+  }
+}
+
+type Job = { loading: boolean; error?: string; cardId?: string };
+
+/** What other tabs can ask Create to do. `format` picks the format to make (e.g. from a studio's "+ New"). */
+export interface CreateHandle {
+  /** Show that page's saved seeds, or find them. */
+  openSeeds: (date: string, format?: MakeFormat) => void;
+  /** Continue a card where it was left. */
+  resume: (cardId: string, format?: MakeFormat) => void;
+  /** Always start a brand-new draft from a journal topic without touching existing cards. */
+  startNewDraft: (seed: Seed, date: string, format: MakeFormat) => void;
 }
 
 export default function CreateView(props: {
-  date: string;
+  today: string;
   cards: Card[];
-  saveCards: (cards: Card[]) => void;
-  replaceCards: (cards: Card[]) => void;
-  /** Bumped when Silence Mode asks for seeds. */
-  seedsRequest: number;
-  /** Set when the board opens a saved seed here. */
-  incoming: { card: Card; nonce: number } | null;
+  addCard: (card: Card) => void;
+  /** `touch: false` for changes that aren't edits (e.g. which tab you looked at). */
+  patchCard: (id: string, patch: Partial<Card>, touch?: boolean) => void;
+  /** Puts a card the server already saved into the local list. */
+  mergeCard: (card: Card) => void;
+  /** Resolves once every board save so far has reached the server. */
+  whenSaved: () => Promise<unknown>;
+  handleRef: Ref<CreateHandle>;
   openStudio: (kind: "carousel" | "short", cardId: string) => void;
 }) {
-  const { date, cards, saveCards, replaceCards } = props;
-  const [seeds, setSeeds] = useState<Seed[]>([]);
-  const [seedsState, setSeedsState] = useState<{ loading: boolean; error?: string }>({ loading: false });
+  const { today, cards, addCard, patchCard, mergeCard, whenSaved } = props;
+  const [place, setPlace] = useState<Place>(() => readPlace(today));
+  const { seedDate, cardId, format } = place;
+  const go = useCallback((patch: Partial<Place>) => setPlace((p) => ({ ...p, ...patch })), []);
 
-  const [selected, setSelected] = useState<{ seed: Seed; cardId?: string } | null>(null);
-  const [meaning, setMeaning] = useState<Meaning | null>(null);
-  const [meaningState, setMeaningState] = useState<{ loading: boolean; error?: string }>({ loading: false });
-
-  const [hook, setHook] = useState<Hook | null>(null);
-  const [format, setFormat] = useState<MakeFormat>("broll");
-  /** Formats already written for the current hook. */
-  const [made, setMade] = useState<Partial<Record<MakeFormat, boolean>>>({});
-  const [makeState, setMakeState] = useState<{ loading: boolean; error?: string }>({ loading: false });
-  const current = cards.find((c) => c.id === selected?.cardId) ?? null;
-
-  const findSeeds = useCallback(async () => {
-    setSeedsState({ loading: true });
-    try {
-      setSeeds(await api<Seed[]>("/api/ai/seeds", { body: { date } }));
-      setSeedsState({ loading: false });
-    } catch (e) {
-      setSeedsState({ loading: false, error: (e as Error).message });
-    }
-  }, [date]);
-
-  // Silence Mode → "Find Content Seeds" lands here and runs immediately.
-  const lastRequest = useRef(0);
   useEffect(() => {
-    if (props.seedsRequest > lastRequest.current) {
-      lastRequest.current = props.seedsRequest;
-      void findSeeds();
-    }
-  }, [props.seedsRequest, findSeeds]);
+    window.localStorage.setItem(PLACE_KEY, JSON.stringify(place));
+  }, [place]);
 
-  async function loadMeaning(seed: Seed, series?: SeriesId) {
-    setMeaning(null);
-    setHook(null);
-    setMade({});
-    setMakeState({ loading: false });
-    setMeaningState({ loading: true });
+  // Seeds for the page being worked on: saved ones are shown again, never re-generated on their own.
+  const [seeds, setSeeds] = useState<{ date: string; list: Seed[] | null } | null>(null);
+  const [seedsJob, setSeedsJob] = useState<Job>({ loading: false });
+  const seedsLoaded = seeds?.date === seedDate;
+  const seedList = seedsLoaded ? (seeds.list ?? []) : [];
+
+  useEffect(() => {
+    let live = true;
+    api<{ date: string; seeds: Seed[] | null }>(`/api/seeds?date=${seedDate}`)
+      .then((r) => live && setSeeds({ date: r.date, list: r.seeds }))
+      .catch((e: Error) => live && setSeedsJob({ loading: false, error: e.message }));
+    return () => {
+      live = false;
+    };
+  }, [seedDate]);
+
+  const findSeeds = useCallback(async (date: string) => {
+    setSeedsJob({ loading: true });
     try {
-      setMeaning(await api<Meaning>("/api/ai/meaning", { body: { seed, series } }));
-      setMeaningState({ loading: false });
+      const list = await api<Seed[]>("/api/ai/seeds", { body: { date } });
+      setSeeds({ date, list });
+      setSeedsJob({ loading: false });
     } catch (e) {
-      setMeaningState({ loading: false, error: (e as Error).message });
+      setSeedsJob({ loading: false, error: (e as Error).message });
+    }
+  }, []);
+
+  /** Show a page's seeds: the saved ones if there are any, otherwise find them now. */
+  const openSeeds = useCallback(
+    async (date: string, f?: MakeFormat) => {
+      go({ seedDate: date, ...(f ? { format: f } : {}) });
+      try {
+        const r = await api<{ seeds: Seed[] | null }>(`/api/seeds?date=${date}`);
+        if (r.seeds?.length) setSeeds({ date, list: r.seeds });
+        else await findSeeds(date);
+      } catch (e) {
+        setSeedsJob({ loading: false, error: (e as Error).message });
+      }
+    },
+    [go, findSeeds],
+  );
+
+  const current = cards.find((c) => c.id === cardId) ?? null;
+  const meaning = current?.meaning ?? null;
+  const hook = current?.hook ?? null;
+
+  const [meaningJob, setMeaningJob] = useState<Job>({ loading: false });
+  const [makeJob, setMakeJob] = useState<Job & { format?: MakeFormat }>({ loading: false });
+
+  function select(card: Card, f?: MakeFormat) {
+    go({
+      cardId: card.id,
+      format: f ?? card.lastFormat ?? format,
+      ...(card.seedDate ? { seedDate: card.seedDate } : {}),
+    });
+  }
+
+  async function loadMeaning(card: Card, series?: SeriesId) {
+    setMeaningJob({ loading: true, cardId: card.id });
+    try {
+      const m = await api<NonNullable<Card["meaning"]>>("/api/ai/meaning", { body: { seed: card.seed, series } });
+      patchCard(card.id, { meaning: m });
+      setMeaningJob({ loading: false });
+    } catch (e) {
+      setMeaningJob({ loading: false, error: (e as Error).message, cardId: card.id });
     }
   }
 
-  function pickSeed(seed: Seed, cardId?: string) {
-    const starred = cardId ?? cards.find((c) => sameSeed(c.seed, seed))?.id;
-    setSelected({ seed, cardId: starred });
-    void loadMeaning(seed);
-  }
-
-  // Board → "Open in Create".
-  const lastIncoming = useRef(0);
-  useEffect(() => {
-    const inc = props.incoming;
-    if (!inc || inc.nonce <= lastIncoming.current) return;
-    lastIncoming.current = inc.nonce;
-    setSelected({ seed: inc.card.seed, cardId: inc.card.id });
-    void loadMeaning(inc.card.seed, inc.card.series);
-  }, [props.incoming]);
-
-  async function make(h: Hook, f: MakeFormat) {
-    if (!selected || !meaning) return;
-    setMakeState({ loading: true });
+  async function make(card: Card, h: Hook, f: MakeFormat) {
+    if (!card.meaning) return;
+    setMakeJob({ loading: true, cardId: card.id, format: f });
     try {
-      const res = await api<{ card: Card; cards: Card[] }>("/api/ai/make", {
-        body: { format: f, seed: selected.seed, meaning, hook: h, cardId: selected.cardId },
+      await whenSaved();
+      const res = await api<{ card: Card }>("/api/ai/make", {
+        body: { format: f, seed: card.seed, meaning: card.meaning, hook: h, cardId: card.id },
       });
-      replaceCards(res.cards);
-      setSelected({ seed: selected.seed, cardId: res.card.id });
-      setMade((m) => ({ ...m, [f]: true }));
-      setMakeState({ loading: false });
+      mergeCard(res.card);
+      setMakeJob({ loading: false });
     } catch (e) {
-      setMakeState({ loading: false, error: (e as Error).message });
+      setMakeJob({ loading: false, error: (e as Error).message, cardId: card.id, format: f });
     }
   }
+
+  /** Continue a card; with a format, also write that format if it's missing and the hook is chosen. */
+  function resumeCard(card: Card, f?: MakeFormat) {
+    select(card, f);
+    if (!card.meaning) void loadMeaning(card, card.series);
+    else if (f && card.hook && !makeJob.loading && shouldAutoMake(card, f, card.hook.text)) void make(card, card.hook, f);
+  }
+
+  /** Always create a brand-new draft card (never touches existing progress for this topic). */
+  function startNewDraft(seed: Seed, date: string, f?: MakeFormat) {
+    const card = createDraftCard({ seed, date, format: f });
+    addCard(card);
+    select(card, f);
+    void loadMeaning(card);
+  }
+
+  function pickSeed(seed: Seed, date = seedDate, f?: MakeFormat) {
+    const matching = cards.filter((c) => sameSeed(c.seed, seed));
+    const existing = matching.find((c) => c.id === cardId) ?? matching[0];
+    if (existing) {
+      resumeCard(existing, f);
+      return;
+    }
+    // Starting on a seed keeps a draft, so its meaning and hooks are still here next time.
+    startNewDraft(seed, date, f);
+  }
+
+  useImperativeHandle(props.handleRef, () => ({
+    openSeeds: (date, f) => void openSeeds(date, f),
+    resume: (id, f) => {
+      const card = cards.find((c) => c.id === id);
+      if (card) resumeCard(card, f);
+    },
+    startNewDraft: (seed, date, f) => startNewDraft(seed, date, f),
+  }));
 
   function pickHook(h: Hook) {
-    setHook(h);
-    setMade({});
-    void make(h, format);
+    if (!current) return;
+    const patch = withHook(current, h);
+    const next = { ...current, ...patch };
+    patchCard(current.id, patch);
+    if (shouldAutoMake(next, format, h.text)) void make(next, h, format);
   }
 
   function pickFormat(f: MakeFormat) {
-    setFormat(f);
-    if (hook && !made[f] && !makeState.loading) void make(hook, f);
+    go({ format: f });
+    if (!current) return;
+    if (current.lastFormat !== f) patchCard(current.id, { lastFormat: f }, false);
+    if (hook && !makeJob.loading && shouldAutoMake(current, f, hook.text)) void make(current, hook, f);
+  }
+
+  function regenerate() {
+    if (!current || !hook) return;
+    if (EDITED_FORMATS.includes(format) && hasFormat(current, format)) {
+      const what = format === "carousel" ? "carousel" : "short video";
+      if (!window.confirm(`Replace your ${what} with a new one? Your edits to it will be lost.`)) return;
+    }
+    void make(current, hook, format);
   }
 
   async function expandLongForm() {
     if (!current) return;
-    setMakeState({ loading: true });
+    setMakeJob({ loading: true, cardId: current.id, format: "reel" });
     try {
-      const res = await api<{ card: Card; cards: Card[] }>("/api/ai/longform", { body: { cardId: current.id } });
-      replaceCards(res.cards);
-      setMakeState({ loading: false });
+      await whenSaved();
+      const res = await api<{ card: Card }>("/api/ai/longform", { body: { cardId: current.id } });
+      mergeCard(res.card);
+      setMakeJob({ loading: false });
     } catch (e) {
-      setMakeState({ loading: false, error: (e as Error).message });
+      setMakeJob({ loading: false, error: (e as Error).message, cardId: current.id, format: "reel" });
     }
   }
 
   function toggleStar(seed: Seed) {
-    const existing = cards.find((c) => sameSeed(c.seed, seed));
-    if (existing) {
-      if (existing.column !== "seeds") return; // already in progress on the board; keep it
-      saveCards(cards.filter((c) => c.id !== existing.id));
-      if (selected?.cardId === existing.id) setSelected({ seed, cardId: undefined });
-    } else {
-      const card: Card = {
-        id: crypto.randomUUID(),
-        seed,
-        column: "seeds",
-        format: "Short-Form",
-        createdAt: new Date().toISOString(),
-      };
-      saveCards([...cards, card]);
-      if (selected && sameSeed(selected.seed, seed)) setSelected({ seed, cardId: card.id });
+    const matching = cards.filter((c) => sameSeed(c.seed, seed));
+    const existing = matching.find((c) => c.id === cardId) ?? matching[0];
+    if (!existing) {
+      addCard({ ...createDraftCard({ seed, date: seedDate }), draft: false });
+    } else if (existing.draft) {
+      patchCard(existing.id, { draft: false });
+    } else if (existing.column === "seeds") {
+      // Off the board, but the meaning and hooks stay in "In progress".
+      patchCard(existing.id, { draft: true });
     }
   }
 
-  const savedSeeds = cards.filter((c) => c.column === "seeds" && !seeds.some((s) => sameSeed(s, c.seed)));
+  const savedSeeds = cards.filter((c) => c.column === "seeds" && !c.draft && !seedList.some((s) => sameSeed(s, c.seed)));
+  const meaningBusy = meaningJob.loading && meaningJob.cardId === current?.id;
+  const meaningError = !meaningJob.loading && meaningJob.error && meaningJob.cardId === current?.id ? meaningJob.error : undefined;
+  const makeForThis = makeJob.cardId === current?.id && makeJob.format === format;
 
   return (
     <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 p-4 lg:grid-cols-[1fr_1fr_1.3fr]">
       {/* 1 · Seeds */}
       <Panel
         step="1"
-        title="Seeds"
+        title={seedDate === today ? "Seeds" : `Seeds · ${prettyDate(seedDate)}`}
         action={
-          <Button onClick={findSeeds} disabled={seedsState.loading} variant={seeds.length ? "ghost" : "primary"}>
-            {seeds.length ? "Regenerate" : "Find Content Seeds"}
-          </Button>
+          <div className="flex items-center gap-2">
+            {seedDate !== today && (
+              <button onClick={() => go({ seedDate: today })} className="text-xs text-faint hover:text-ink">
+                Today
+              </button>
+            )}
+            <Button
+              onClick={() => findSeeds(seedDate)}
+              disabled={seedsJob.loading || !seedsLoaded}
+              variant={seedList.length ? "ghost" : "primary"}
+            >
+              {seedList.length ? "Regenerate" : "Find Content Seeds"}
+            </Button>
+          </div>
         }
       >
-        {seedsState.loading && <Spinner label="Reading today's page…" />}
-        {seedsState.error && <ErrorNote message={seedsState.error} />}
-        {!seedsState.loading && !seeds.length && !seedsState.error && (
+        {seedsJob.loading && <Spinner label="Reading the page…" />}
+        {seedsJob.error && <ErrorNote message={seedsJob.error} />}
+        {seedsLoaded && !seedsJob.loading && !seedList.length && !seedsJob.error && (
           <p className="text-sm text-mute">
             Write your morning pages, then find the small moments in them. Paragraphs starting with{" "}
             <code className="font-mono text-ink">{"//"}</code> are never sent.
           </p>
         )}
         <ul className="space-y-2">
-          {seeds.map((seed, i) => {
-            const starred = cards.some((c) => sameSeed(c.seed, seed));
-            const active = selected && sameSeed(selected.seed, seed);
+          {seedList.map((seed, i) => {
+            const matching = cards.filter((c) => sameSeed(c.seed, seed));
+            const activeCard = matching.find((c) => c.id === cardId);
+            const card = activeCard ?? matching[0];
+            const starred = Boolean(card && !card.draft);
+            const active = Boolean(activeCard);
             return (
               <li key={i}>
                 <div
@@ -197,10 +300,15 @@ export default function CreateView(props: {
                       <p className="mt-2 text-xs text-faint">
                         {KIND_LABEL[seed.kind]} · {seed.why}
                       </p>
+                      {matching.length > 1 ? (
+                        <p className="mt-1 text-xs text-sage">{matching.length} drafts from this topic</p>
+                      ) : (
+                        card?.meaning && !active && <p className="mt-1 text-xs text-sage">started · pick up where you left it</p>
+                      )}
                     </button>
                     <button
                       onClick={() => toggleStar(seed)}
-                      title={starred ? "Saved to board" : "Save to board"}
+                      title={starred ? "On the board" : "Save to board"}
                       className={`text-lg leading-none ${starred ? "text-purple" : "text-faint hover:text-ink"}`}
                     >
                       {starred ? "★" : "☆"}
@@ -218,9 +326,9 @@ export default function CreateView(props: {
               {savedSeeds.map((c) => (
                 <li key={c.id}>
                   <button
-                    onClick={() => pickSeed(c.seed, c.id)}
+                    onClick={() => resumeCard(c)}
                     className={`w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-ink/5 ${
-                      selected?.cardId === c.id ? "text-purple" : "text-mute"
+                      cardId === c.id ? "text-purple" : "text-mute"
                     }`}
                   >
                     ★ {c.seed.title}
@@ -237,23 +345,26 @@ export default function CreateView(props: {
         step="2"
         title="Meaning"
         action={
-          selected && (
-            <Button onClick={() => loadMeaning(selected.seed, meaning?.series)} disabled={meaningState.loading}>
-              Regenerate
+          current && (
+            <Button onClick={() => loadMeaning(current, meaning?.series)} disabled={meaningBusy}>
+              {meaning ? "Regenerate" : "Find meaning"}
             </Button>
           )
         }
       >
-        {!selected && <p className="text-sm text-mute">Pick a seed.</p>}
-        {meaningState.loading && <Spinner label="Finding how this helps someone…" />}
-        {meaningState.error && <ErrorNote message={meaningState.error} />}
-        {meaning && selected && (
+        {!current && <p className="text-sm text-mute">Pick a seed.</p>}
+        {current && !seedList.some((s) => sameSeed(s, current.seed)) && (
+          <p className="mb-4 text-sm font-medium">{current.seed.title}</p>
+        )}
+        {meaningBusy && <Spinner label="Finding how this helps someone…" />}
+        {meaningError && <ErrorNote message={meaningError} />}
+        {meaning && current && !meaningBusy && (
           <div className="space-y-5">
             <label className="block">
               <span className="text-xs uppercase tracking-wide text-faint">Series</span>
               <select
                 value={meaning.series}
-                onChange={(e) => loadMeaning(selected.seed, e.target.value as SeriesId)}
+                onChange={(e) => loadMeaning(current, e.target.value as SeriesId)}
                 className="mt-1 w-full rounded-md border border-line bg-surface px-2 py-1.5 text-sm"
               >
                 {SERIES.map((x) => (
@@ -274,7 +385,7 @@ export default function CreateView(props: {
                   <li key={h.type}>
                     <button
                       onClick={() => pickHook(h)}
-                      disabled={makeState.loading}
+                      disabled={makeJob.loading}
                       className={`w-full rounded-lg border p-3 text-left transition-colors ${
                         hook?.text === h.text ? "border-purple/60 bg-purple/5" : "border-line hover:border-ink/20"
                       }`}
@@ -285,6 +396,9 @@ export default function CreateView(props: {
                   </li>
                 ))}
               </ul>
+              {hook && !meaning.hooks.some((h) => h.text === hook.text) && (
+                <p className="mt-3 text-xs text-faint">Your chosen hook: “{hook.text}”</p>
+              )}
             </div>
           </div>
         )}
@@ -295,9 +409,10 @@ export default function CreateView(props: {
         hook={hook}
         format={format}
         onFormat={pickFormat}
-        card={hook && made[format] ? current : null}
-        state={makeState}
-        onRegenerate={() => hook && make(hook, format)}
+        card={current}
+        state={makeForThis ? makeJob : { loading: false }}
+        busyElsewhere={makeJob.loading && !makeForThis}
+        onRegenerate={regenerate}
         onExpand={expandLongForm}
         openStudio={props.openStudio}
       />

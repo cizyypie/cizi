@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { hasFormat, isFresh } from "@/lib/progress";
 import { seriesName } from "@/lib/series";
 import type { Card, Hook, MakeFormat } from "@/lib/types";
 import { Button, Chip, CopyButton, ErrorNote, Panel, Segmented, Spinner } from "./ui";
@@ -30,21 +31,27 @@ export default function MakePanel(props: {
   hook: Hook | null;
   format: MakeFormat;
   onFormat: (f: MakeFormat) => void;
+  /** The card being worked on; its saved version of `format` is shown. */
   card: Card | null;
   state: { loading: boolean; error?: string };
+  /** Something else is being written right now. */
+  busyElsewhere?: boolean;
   onRegenerate: () => void;
   onExpand: () => void;
   openStudio: (kind: "carousel" | "short", cardId: string) => void;
 }) {
-  const { hook, format, card, state } = props;
+  const { hook, format, state } = props;
+  const card = props.card && hasFormat(props.card, format) ? props.card : null;
+  const madeFor = card?.madeFor?.[format] ?? card?.hook?.text;
+  const stale = Boolean(card && hook && !isFresh(card, format, hook.text));
   return (
     <Panel
       step="3"
       title="Make it"
       action={
         hook && (
-          <Button onClick={props.onRegenerate} disabled={state.loading}>
-            Regenerate
+          <Button onClick={props.onRegenerate} disabled={state.loading || props.busyElsewhere}>
+            {card ? "Regenerate" : "Write it"}
           </Button>
         )
       }
@@ -54,6 +61,9 @@ export default function MakePanel(props: {
         <p className="mt-2 text-xs text-faint">{HINT[format]}</p>
       </div>
       {!hook && <p className="text-sm text-mute">Pick a hook first.</p>}
+      {hook && !card && !state.loading && !state.error && (
+        <p className="text-sm text-mute">{props.busyElsewhere ? "Waiting for the other one to finish…" : "Not written yet."}</p>
+      )}
       {state.loading && <Spinner label={LOADING[format]} />}
       {state.error && <ErrorNote message={state.error} />}
       {card && !state.loading && (
@@ -61,8 +71,13 @@ export default function MakePanel(props: {
           <div className="flex flex-wrap items-center gap-2">
             {card.series && <Chip>{seriesName(card.series)}</Chip>}
             {card.label && <Chip>{card.label}</Chip>}
-            <span className="text-xs text-sage">Saved to board · Hooked &amp; Scripted</span>
+            <span className="text-xs text-sage">Saved{card.draft ? "" : " to board"}</span>
           </div>
+          {stale && (
+            <p className="rounded-md border border-line px-3 py-2 text-xs text-mute">
+              Written for an earlier hook{madeFor ? <>: “{madeFor}”</> : null}. Press Regenerate to write it for the new one.
+            </p>
+          )}
           {format === "broll" && <Broll card={card} />}
           {format === "reel" && <Reel card={card} onExpand={props.onExpand} />}
           {format === "carousel" && card.carousel && (

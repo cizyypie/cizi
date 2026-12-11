@@ -1,12 +1,13 @@
 import "server-only";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { checkText } from "./guard";
 import { DEFAULT_SETTINGS } from "./series";
-import type { Card, JournalMeta, SeriesId, Settings, StyleCard } from "./types";
+import type { Card, JournalMeta, Seed, SeriesId, Settings, StyleCard } from "./types";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const JOURNAL_DIR = path.join(DATA_DIR, "journal");
+const SEEDS_DIR = path.join(DATA_DIR, "seeds");
 
 async function readJson<T>(file: string, fallback: T): Promise<T> {
   try {
@@ -46,6 +47,43 @@ export async function readJournal(date: string): Promise<string> {
 export async function writeJournal(date: string, text: string): Promise<void> {
   assertDate(date);
   await writeAtomic(path.join(JOURNAL_DIR, `${date}.md`), text);
+}
+
+/** Every saved entry's date, newest first. */
+export async function listJournalDates(): Promise<string[]> {
+  try {
+    const names = await readdir(JOURNAL_DIR);
+    return names
+      .filter((n) => /^\d{4}-\d{2}-\d{2}\.md$/.test(n))
+      .map((n) => n.slice(0, 10))
+      .sort()
+      .reverse();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
+}
+
+/** Seeds found for one day, kept so reopening the app shows the same ones (null = never searched). */
+/** When a page was last saved (ISO), or null if it doesn't exist. */
+export async function journalUpdatedAt(date: string): Promise<string | null> {
+  assertDate(date);
+  try {
+    return (await stat(path.join(JOURNAL_DIR, `${date}.md`))).mtime.toISOString();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+export async function readSeeds(date: string): Promise<Seed[] | null> {
+  assertDate(date);
+  return readJson<Seed[] | null>(path.join("seeds", `${date}.json`), null);
+}
+
+export async function writeSeeds(date: string, seeds: Seed[]): Promise<void> {
+  assertDate(date);
+  await writeAtomic(path.join(SEEDS_DIR, `${date}.json`), JSON.stringify(seeds, null, 2));
 }
 
 export const readJournalMeta = () => readJson<JournalMeta>("journal-meta.json", { done: {} });

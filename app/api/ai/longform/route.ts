@@ -23,8 +23,11 @@ export async function POST(request: Request) {
         reel: card.reel,
       }),
     });
-    const updated: Card = { ...card, format: "Long-Form", reel: { ...card.reel, longForm } };
-    const next = cards.map((c) => (c.id === cardId ? updated : c));
+    // Re-read: the board may have changed while this was being written.
+    const fresh = await readCards();
+    const latest = fresh.find((c) => c.id === cardId) ?? card;
+    const updated: Card = { ...latest, updatedAt: new Date().toISOString(), format: "Long-Form", reel: { ...(latest.reel ?? card.reel), longForm } };
+    const next = fresh.some((c) => c.id === cardId) ? fresh.map((c) => (c.id === cardId ? updated : c)) : [...fresh, updated];
     await writeCards(next);
     return { card: updated, cards: next };
   });

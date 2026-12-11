@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { WEEKLY_GOAL, postedThisWeek, weekMarks } from "@/lib/logic";
+import { cardTitle, onBoard } from "@/lib/progress";
 import { seriesName } from "@/lib/series";
 import type { Card, Column } from "@/lib/types";
 import { Chip, FormatChip } from "./ui";
@@ -32,7 +33,7 @@ export default function Board(props: {
     saveCards(
       cards.map((c) => {
         if (c.id !== id || c.column === column) return c;
-        const next: Card = { ...c, column };
+        const next: Card = { ...c, column, updatedAt: new Date().toISOString() };
         if (column === "posted") next.postedAt = new Date().toISOString();
         else delete next.postedAt;
         return next;
@@ -78,7 +79,8 @@ export default function Board(props: {
 
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
         {COLUMNS.map((col) => {
-          const list = cards.filter((c) => c.column === col.id);
+          // Drafts (seeds you've started on but not starred) live in Create → In progress.
+          const list = onBoard(cards).filter((c) => c.column === col.id);
           return (
             <section
               key={col.id}
@@ -113,7 +115,7 @@ export default function Board(props: {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <button className="text-left text-sm font-medium" onClick={() => setOpenId(openId === c.id ? null : c.id)}>
-                        {c.seed.title}
+                        {cardTitle(c)}
                       </button>
                       <button onClick={() => remove(c.id)} title="Remove card" className="text-faint hover:text-terracotta">
                         ×
@@ -126,7 +128,7 @@ export default function Board(props: {
                     </div>
                     {openId === c.id && (
                       <div className="mt-3 space-y-2 border-t border-line pt-3 text-xs text-mute">
-                        <p className="italic">“{c.seed.quote}”</p>
+                        {c.seed.quote && <p className="italic">“{c.seed.quote}”</p>}
                         {c.script && (
                           <>
                             <p className="text-ink">{c.script.onScreenText}</p>
