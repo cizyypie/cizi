@@ -69,6 +69,10 @@ export interface ReelScript {
 }
 
 export type Bg = "ink" | "charcoal" | "cream" | "purple" | "plum" | "sage" | "moss" | "terracotta" | "clay";
+export type TextAlign = "left" | "center" | "right";
+export type ContentFontId = "geist" | "jakarta" | "dm-sans" | "lora";
+export type HighlightFontId = "same" | "playfair" | "montserrat" | "caveat" | "mono";
+export type CaptionStyleId = "none" | "outline" | "pill" | "box" | "frame";
 
 /** A sticker on a slide or video frame. `ref` is "svg:<id>", "text:<words>" or "emoji:<char>". x/y are the center in % of the frame; size is width in px of a 1080-wide frame. */
 export interface PlacedSticker {
@@ -87,11 +91,25 @@ export interface Slide {
   title: string;
   body: string;
   layout: "top" | "center" | "bottom";
-  align: "left" | "center";
+  align: TextAlign;
   titleSize: number;
   bg: Bg;
+  /** Easy-to-read content font. */
+  contentFont?: ContentFontId;
+  /** Highlight font for titles/hooks. */
+  highlightFont?: HighlightFontId;
+  /** Popular IG/TikTok caption treatment on the slide text. */
+  captionStyle?: CaptionStyleId;
+  /** Border or outline hex color for the caption style (defaults to theme accent / ink). */
+  captionBorder?: string;
+  /** Background photo behind the whole slide. */
+  bgImage?: string;
+  /** How dark the overlay on the background photo is, 0–90 (%). */
+  bgDim?: number;
+  /** A framed photo inside the slide. */
   image?: string;
-  imageMode: "full" | "frame";
+  /** Legacy: "full" meant `image` was the background (moved to `bgImage` by normalizeSlide). */
+  imageMode?: "full" | "frame";
   stickers: PlacedSticker[];
 }
 
@@ -110,7 +128,12 @@ export interface ShortVideoDoc {
   bg: Bg;
   media?: { url: string; type: "image" | "video" };
   textPos: "top" | "center" | "bottom";
+  textAlign?: TextAlign;
   textSize: number;
+  contentFont?: ContentFontId;
+  highlightFont?: HighlightFontId;
+  captionStyle?: CaptionStyleId;
+  captionBorder?: string;
   stickers: PlacedSticker[];
   caption: string;
   closingQuestion: string;
@@ -119,6 +142,12 @@ export interface ShortVideoDoc {
 
 export type Column = "seeds" | "scripted" | "filmed" | "posted";
 export type FormatTag = "Short-Form" | "Carousel" | "Long-Form";
+
+export interface CanvaLink {
+  designId: string;
+  editUrl: string;
+  syncedAt: string;
+}
 
 export interface Card {
   id: string;
@@ -135,7 +164,21 @@ export interface Card {
   reel?: ReelScript;
   carousel?: CarouselDoc;
   short?: ShortVideoDoc;
+  /** Linked Canva designs created via "Continue in Canva". */
+  canva?: Partial<Record<"carousel" | "short", CanvaLink>>;
   postedAt?: string;
+  /** A seed you've started on but not starred or scripted yet: kept in "In progress", hidden from the Board. */
+  draft?: boolean;
+  /** The hook text each format was written for, so a reopened card knows what's still current. */
+  madeFor?: Partial<Record<MakeFormat, string>>;
+  /** The format tab you were last on for this card. */
+  lastFormat?: MakeFormat;
+  /** The journal date the seed came from. */
+  seedDate?: string;
+  /** Last time anything on the card changed (for "Edited 2 days ago"). */
+  updatedAt?: string;
+  /** Started from a blank carousel or short video, without a seed or the AI. */
+  blank?: boolean;
 }
 
 export interface StyleCard {
