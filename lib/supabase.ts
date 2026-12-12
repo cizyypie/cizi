@@ -3,9 +3,13 @@ export interface SupabaseConfig {
   secretKey: string;
 }
 
+function cleanEnv(raw: string | undefined): string {
+  return (raw ?? "").trim().replace(/^["']|["']$/g, "").trim();
+}
+
 export function getSupabaseConfig(): SupabaseConfig | null {
-  const url = process.env.SUPABASE_URL?.trim().replace(/\/+$/, "");
-  const secretKey = process.env.SUPABASE_SECRET_KEY?.trim() || process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const url = cleanEnv(process.env.SUPABASE_URL).replace(/\/+$/, "");
+  const secretKey = cleanEnv(process.env.SUPABASE_SECRET_KEY) || cleanEnv(process.env.SUPABASE_SERVICE_ROLE_KEY);
   if (!url || !secretKey) return null;
   return { url, secretKey };
 }
@@ -23,10 +27,27 @@ function authHeaders(cfg: SupabaseConfig, extra?: Record<string, string>): Recor
   return { ...base, ...extra };
 }
 
+async function sbFetch(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    const cause = (err as { cause?: { code?: string; message?: string } })?.cause;
+    const detail = cause?.code || cause?.message || (err instanceof Error ? err.message : String(err));
+    const host = (() => {
+      try {
+        return new URL(url).host;
+      } catch {
+        return "(invalid SUPABASE_URL)";
+      }
+    })();
+    throw new Error(`Cannot reach Supabase (${host}): ${detail}`);
+  }
+}
+
 export async function sbSelect<T>(table: string, query: string): Promise<T[]> {
   const cfg = getSupabaseConfig();
   if (!cfg) throw new Error("Supabase is not configured.");
-  const res = await fetch(`${cfg.url}/rest/v1/${table}?${query}`, {
+  const res = await sbFetch(`${cfg.url}/rest/v1/${table}?${query}`, {
     headers: authHeaders(cfg, { Accept: "application/json" }),
     cache: "no-store",
   });
@@ -40,7 +61,7 @@ export async function sbSelect<T>(table: string, query: string): Promise<T[]> {
 export async function sbUpsert(table: string, row: Record<string, unknown>, onConflict: string): Promise<void> {
   const cfg = getSupabaseConfig();
   if (!cfg) throw new Error("Supabase is not configured.");
-  const res = await fetch(`${cfg.url}/rest/v1/${table}?on_conflict=${encodeURIComponent(onConflict)}`, {
+  const res = await sbFetch(`${cfg.url}/rest/v1/${table}?on_conflict=${encodeURIComponent(onConflict)}`, {
     method: "POST",
     headers: authHeaders(cfg, {
       "Content-Type": "application/json",
@@ -67,7 +88,7 @@ export async function sbWriteKv(key: string, value: unknown): Promise<void> {
 export async function sbUploadObject(bucket: string, name: string, data: Buffer, contentType: string): Promise<void> {
   const cfg = getSupabaseConfig();
   if (!cfg) throw new Error("Supabase is not configured.");
-  const res = await fetch(`${cfg.url}/storage/v1/object/${encodeURIComponent(bucket)}/${encodeURIComponent(name)}`, {
+  const res = await sbFetch(`${cfg.url}/storage/v1/object/${encodeURIComponent(bucket)}/${encodeURIComponent(name)}`, {
     method: "POST",
     headers: authHeaders(cfg, {
       "Content-Type": contentType,
@@ -85,7 +106,7 @@ export async function sbUploadObject(bucket: string, name: string, data: Buffer,
 export async function sbDownloadObject(bucket: string, name: string): Promise<Buffer | null> {
   const cfg = getSupabaseConfig();
   if (!cfg) throw new Error("Supabase is not configured.");
-  const res = await fetch(`${cfg.url}/storage/v1/object/authenticated/${encodeURIComponent(bucket)}/${encodeURIComponent(name)}`, {
+  const res = await sbFetch(`${cfg.url}/storage/v1/object/authenticated/${encodeURIComponent(bucket)}/${encodeURIComponent(name)}`, {
     headers: authHeaders(cfg),
     cache: "no-store",
   });
